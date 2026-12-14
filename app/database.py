@@ -1,14 +1,14 @@
-from dotenv import load_dotenv
-load_dotenv()
-
 import os
 import time
-from datetime import datetime, timezone
-from typing import Generator
+from collections.abc import Generator
+from datetime import UTC, datetime
 
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float
+from dotenv import load_dotenv
+from sqlalchemy import Column, DateTime, Float, Integer, String, create_engine
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
@@ -17,16 +17,25 @@ if not DATABASE_URL:
         "Example: mysql+pymysql://user:pass@host:3306/dbname"
     )
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_recycle=3600,
-    pool_size=5,
-    max_overflow=10,
-)
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(
+        DATABASE_URL,
+        connect_args={"check_same_thread": False},
+    )
+else:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=3600,
+        pool_size=5,
+        max_overflow=10,
+    )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+
+
+class Base(DeclarativeBase):
+    pass
 
 
 class PredictionLog(Base):
@@ -37,12 +46,12 @@ class PredictionLog(Base):
     predicted_intent = Column(String(100), nullable=False, index=True)
     confidence = Column(Float, nullable=False)
     timestamp = Column(
-        DateTime,
-        default=lambda: datetime.now(timezone.utc),
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
         index=True,
     )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"<PredictionLog(id={self.id}, "
             f"intent='{self.predicted_intent}', "

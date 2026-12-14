@@ -1,5 +1,10 @@
+# MySQL credentials (used by docker-compose.yml and SQLAlchemy)
 MYSQL_ROOT_PASSWORD=password
 MYSQL_DATABASE=vehicle_logs
+
+# Use 'db' inside Docker Compose, or 'localhost' when running locally outside Docker
 DATABASE_URL=mysql+pymysql://root:password@db:3306/vehicle_logs
+
+# Use '/app/models/...' inside Docker, or 'models/...' when running locally
 MODEL_PATH=/app/models/distilbert_finetuned
 LABEL_PATH=/app/models/label_map.json

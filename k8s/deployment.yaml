@@ -68,8 +68,20 @@ spec:
                 configMapKeyRef:
                   name: vehicle-config
                   key: model-path
+            - name: LABEL_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: vehicle-config
+                  key: label-path
           ports:
             - containerPort: 8000
+          resources:
+            requests:
+              memory: "768Mi"
+              cpu: "250m"
+            limits:
+              memory: "1.5Gi"
+              cpu: "1000m"
           livenessProbe:
             httpGet:
               path: /live
@@ -82,10 +94,3 @@ spec:
               port: 8000
             initialDelaySeconds: 30
             periodSeconds: 10
-          volumeMounts:
-            - name: model-storage
-              mountPath: /app/models
-      volumes:
-        - name: model-storage
-          persistentVolumeClaim:
-            claimName: model-pvc

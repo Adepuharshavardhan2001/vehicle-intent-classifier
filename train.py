@@ -1,7 +1,7 @@
 import json
 import os
 import random
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -34,14 +34,14 @@ CONFIG = {
 }
 
 
-def set_seed(seed):
+def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
 
-def main():
+def main() -> None:
     set_seed(CONFIG["random_seed"])
     os.makedirs("models", exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -53,13 +53,13 @@ def main():
     print("Loading dataset...")
     df = pd.read_excel(CONFIG["data_path"], sheet_name="Dataset")
     df = df[["Utterance", "Intent"]].dropna()
+    df["Utterance"] = df["Utterance"].astype(str).str.strip()
+    df["Intent"] = df["Intent"].astype(str).str.strip()
+    df = df[(df["Utterance"] != "") & (df["Intent"] != "")]
 
     unique_labels = sorted(df["Intent"].unique())
     label_map = {label: idx for idx, label in enumerate(unique_labels)}
     df["label"] = df["Intent"].map(label_map)
-
-    with open(CONFIG["label_map_path"], "w") as f:
-        json.dump(label_map, f, indent=2)
 
     print(f"Loaded {len(df)} samples, {len(label_map)} intents")
     print(f"Class distribution:\n{df['Intent'].value_counts()}")
@@ -69,6 +69,7 @@ def main():
         df["label"].tolist(),
         test_size=CONFIG["test_size"],
         random_state=CONFIG["random_seed"],
+        stratify=df["label"],
     )
 
     tokenizer = AutoTokenizer.from_pretrained(CONFIG["model_name"])
@@ -119,30 +120,33 @@ def main():
 
     best_val_loss = float("inf")
     best_val_acc = 0.0
+    best_preds: list[int] = []
+    best_labels: list[int] = []
     patience_counter = 0
 
     for epoch in range(CONFIG["epochs"]):
         model.train()
-        total_loss = 0
-        progress_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{CONFIG['epochs']}")
+        total_loss = 0.0
+        progress_bar = tqdm(train_loader, desc=f"Epoch {epoch + 1}/{CONFIG['epochs']}")
 
         for batch in progress_bar:
-            input_ids, attention_mask, labels = [b.to(device) for b in batch]
+            input_ids, attention_mask, labels = (b.to(device) for b in batch)
             optimizer.zero_grad()
             outputs = model(input_ids, attention_mask=attention_mask, labels=labels)
             loss = outputs.loss
             total_loss += loss.item()
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             scheduler.step()
             progress_bar.set_postfix({"loss": f"{loss.item():.4f}"})
 
         model.eval()
-        val_loss = 0
+        val_loss = 0.0
         all_preds, all_labels_list = [], []
         with torch.no_grad():
             for batch in val_loader:
-                input_ids, attention_mask, labels = [b.to(device) for b in batch]
+                input_ids, attention_mask, labels = (b.to(device) for b in batch)
                 outputs = model(input_ids, attention_mask=attention_mask, labels=labels)
                 val_loss += outputs.loss.item()
                 preds = torch.argmax(outputs.logits, dim=-1)
@@ -152,38 +156,44 @@ def main():
         avg_val_loss = val_loss / len(val_loader)
         acc = accuracy_score(all_labels_list, all_preds)
         print(
-            f"Epoch {epoch+1} - Train Loss: {total_loss/len(train_loader):.4f} "
-            f"- Val Loss: {avg_val_loss:.4f} - Val Acc: {acc*100:.2f}%"
+            f"Epoch {epoch + 1} - Train Loss: {total_loss / len(train_loader):.4f} "
+            f"- Val Loss: {avg_val_loss:.4f} - Val Acc: {acc * 100:.2f}%"
         )
 
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             best_val_acc = acc
+            best_preds = all_preds
+            best_labels = all_labels_list
             model.save_pretrained(CONFIG["output_dir"])
             tokenizer.save_pretrained(CONFIG["output_dir"])
+            with open(CONFIG["label_map_path"], "w", encoding="utf-8") as f:
+                json.dump(label_map, f, indent=2)
             patience_counter = 0
         else:
             patience_counter += 1
             if patience_counter >= CONFIG["early_stopping_patience"]:
-                print(f"Early stopping at epoch {epoch+1}")
+                print(f"Early stopping at epoch {epoch + 1}")
                 break
 
     metadata = {
         "model_name": CONFIG["model_name"],
         "num_labels": len(label_map),
-        "labels": list(label_map.keys()),
+        "labels": unique_labels,
         "val_accuracy": float(best_val_acc),
         "val_loss": float(best_val_loss),
         "epochs_trained": epoch + 1,
         "batch_size": CONFIG["batch_size"],
         "learning_rate": CONFIG["learning_rate"],
         "max_length": CONFIG["max_length"],
-        "trained_at": datetime.utcnow().isoformat(),
+        "trained_at": datetime.now(UTC).isoformat(),
     }
-    with open(f"{CONFIG['output_dir']}/metadata.json", "w") as f:
+    with open(f"{CONFIG['output_dir']}/metadata.json", "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
 
-    print(f"\n{classification_report(all_labels_list, all_preds, zero_division=0)}")
+    print(
+        f"\n{classification_report(best_labels, best_preds, target_names=unique_labels, zero_division=0)}"
+    )
     print(f"Model saved to {CONFIG['output_dir']}")
 
 

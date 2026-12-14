@@ -2,7 +2,7 @@
 venv/
 .venv/
 
-# Python cache
+# Python cache & test artifacts
 __pycache__/
 *.pyc
 *.pyo
@@ -15,12 +15,15 @@ htmlcov/
 build/
 dist/
 
-# Trained models
+# Trained models & local databases
 models/
+*.db
+*.sqlite3
 
 # Environment
 .env
 .env.*
+!.env.example
 
 # Kubernetes secrets
 k8s/secret.yaml

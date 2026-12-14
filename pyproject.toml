@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["app/tests"]
-addopts = "--cov=app --cov-report=term-missing --cov-report=html"
+addopts = "--cov=app --cov-report=term-missing"
 
 [tool.coverage.run]
 omit = [
@@ -15,3 +16,9 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"app/tests/*" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]

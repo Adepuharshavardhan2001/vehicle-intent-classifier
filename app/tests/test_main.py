@@ -1,92 +1,110 @@
 import os
-import sys
-from unittest.mock import patch
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_vehicle_logs.db")
 
+from unittest.mock import MagicMock
+
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
+import app.main as main_module
+from app.database import Base, get_db
 from app.main import app
 
-client = TestClient(app)
+TEST_DATABASE_URL = "sqlite:///./test_vehicle_logs.db"
+engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def test_root():
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture(autouse=True)
+def setup_database_and_model():
+    Base.metadata.create_all(bind=engine)
+    app.dependency_overrides[get_db] = override_get_db
+
+    mock_classifier = MagicMock()
+    mock_classifier.predict.return_value = ("navigate", 0.95)
+    mock_classifier.is_ready.return_value = True
+    main_module.classifier = mock_classifier
+
+    yield
+
+    app.dependency_overrides.clear()
+    main_module.classifier = None
+    Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture
+def client():
+    return TestClient(app)
+
+
+def test_read_root(client):
     response = client.get("/")
     assert response.status_code == 200
-    data = response.json()
-    assert "message" in data
-    assert isinstance(data["message"], str)
+    assert response.json() == {"message": "In-Vehicle Classifier is running!"}
 
 
-def test_liveness():
+def test_liveness(client):
     response = client.get("/live")
     assert response.status_code == 200
-    assert response.json().get("status") == "alive"
+    assert response.json() == {"status": "alive"}
 
 
-def test_predict_empty_text():
-    response = client.post("/predict", json={"text": ""})
-    assert response.status_code == 422
+def test_readiness_healthy(client):
+    response = client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready"}
 
 
-def test_predict_missing_text():
-    response = client.post("/predict", json={})
-    assert response.status_code == 422
+def test_readiness_unhealthy_when_model_missing(client):
+    main_module.classifier = None
+    response = client.get("/ready")
+    assert response.status_code == 503
 
 
-def test_predict_blank_text():
+def test_health_check_healthy(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "healthy",
+        "checks": {"database": "ok", "model": "ok"},
+    }
+
+
+def test_predict_success(client):
+    response = client.post("/predict", json={"text": "navigate to the nearest hospital"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["intent"] == "navigate"
+    assert data["confidence"] == 0.95
+
+
+def test_predict_rejects_blank_text(client):
     response = client.post("/predict", json={"text": "   "})
     assert response.status_code == 422
 
 
-@patch("app.main.create_log")
-@patch("app.main.classifier")
-def test_predict_valid_text(mock_classifier, mock_create_log):
-    mock_classifier.predict.return_value = ("navigate", 0.95)
-    mock_create_log.return_value = None
-    response = client.post("/predict", json={"text": "navigate to hospital"})
+def test_predict_503_when_model_unloaded(client):
+    main_module.classifier = None
+    response = client.post("/predict", json={"text": "play music"})
+    assert response.status_code == 503
+
+
+def test_logs_endpoint_returns_saved_predictions(client):
+    client.post("/predict", json={"text": "turn up the AC"})
+    response = client.get("/logs?skip=0&limit=10")
     assert response.status_code == 200
-    data = response.json()
-    assert data["intent"] == "navigate"
-    assert data["confidence"] > 0.5
-
-
-@patch("app.main.create_log")
-@patch("app.main.classifier")
-def test_predict_returns_valid_intent(mock_classifier, mock_create_log):
-    mock_classifier.predict.return_value = ("play_music", 0.89)
-    mock_create_log.return_value = None
-    response = client.post("/predict", json={"text": "play some music"})
-    assert response.status_code == 200
-    assert response.json()["intent"] in [
-        "play_music",
-        "navigate",
-        "make_call",
-        "send_message",
-        "set_climate",
-    ]
-
-
-@patch("app.main.get_recent_logs")
-def test_get_logs_empty(mock_get_logs):
-    mock_get_logs.return_value = []
-    response = client.get("/logs")
-    assert response.status_code == 200
-    assert response.json() == []
-
-
-@patch("app.main.get_recent_logs")
-def test_get_logs_with_data(mock_get_logs):
-    mock_get_logs.return_value = [
-        {
-            "id": 1,
-            "command_text": "play music",
-            "predicted_intent": "play_music",
-            "confidence": 0.95,
-            "timestamp": "2026-01-01T00:00:00Z",
-        }
-    ]
-    response = client.get("/logs")
-    assert response.status_code == 200
-    assert len(response.json()) == 1
+    logs = response.json()
+    assert len(logs) == 1
+    assert logs[0]["command_text"] == "turn up the AC"
+    assert logs[0]["predicted_intent"] == "navigate"

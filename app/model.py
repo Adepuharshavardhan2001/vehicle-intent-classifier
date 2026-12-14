@@ -2,7 +2,6 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import List, Tuple
 
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -13,24 +12,43 @@ MAX_LENGTH = int(os.getenv("MAX_LENGTH", "128"))
 
 
 class Classifier:
-    def __init__(self, model_path: str = "models/distilbert_finetuned"):
+    def __init__(self, model_path: str | None = None, label_path: str | None = None):
         self.base_dir = Path(__file__).parent.parent
-        model_path = os.getenv("MODEL_PATH", str(self.base_dir / model_path))
-        label_path = os.getenv("LABEL_PATH", str(self.base_dir / "models/label_map.json"))
+        resolved_model = (
+            model_path
+            or os.getenv("MODEL_PATH")
+            or str(self.base_dir / "models/distilbert_finetuned")
+        )
+        resolved_label = (
+            label_path
+            or os.getenv("LABEL_PATH")
+            or str(self.base_dir / "models/label_map.json")
+        )
 
-        if not os.path.isdir(model_path):
-            raise FileNotFoundError(f"Model not found: {model_path}")
-        if not os.path.isfile(label_path):
-            raise FileNotFoundError(f"Label map not found: {label_path}")
+        if not os.path.isdir(resolved_model):
+            raise FileNotFoundError(f"Model not found: {resolved_model}")
+        if not os.path.isfile(resolved_label):
+            raise FileNotFoundError(f"Label map not found: {resolved_label}")
 
-        logger.info(f"Loading model from {model_path}")
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model_path)
+        logger.info(f"Loading model from {resolved_model}")
+        self.tokenizer = AutoTokenizer.from_pretrained(resolved_model)
+        self.model = AutoModelForSequenceClassification.from_pretrained(resolved_model)
 
-        with open(label_path, "r") as f:
+        with open(resolved_label, encoding="utf-8") as f:
             label_map = json.load(f)
 
-        self.labels = [None] * len(label_map)
+        if sorted(label_map.values()) != list(range(len(label_map))):
+            raise ValueError(
+                f"Label indices in {resolved_label} must be contiguous 0..{len(label_map) - 1}"
+            )
+
+        if self.model.config.num_labels != len(label_map):
+            raise ValueError(
+                f"Model num_labels ({self.model.config.num_labels}) does not match "
+                f"label_map size ({len(label_map)})"
+            )
+
+        self.labels: list[str] = [""] * len(label_map)
         for intent, idx in label_map.items():
             self.labels[idx] = intent
 
@@ -44,7 +62,7 @@ class Classifier:
             f"Intents: {len(self.labels)}, Max length: {MAX_LENGTH}"
         )
 
-    def predict(self, text: str) -> Tuple[str, float]:
+    def predict(self, text: str) -> tuple[str, float]:
         if not text or not text.strip():
             raise ValueError("Input text cannot be empty")
 
@@ -63,11 +81,9 @@ class Classifier:
         confidence, predicted_class = torch.max(probs, dim=-1)
 
         intent = self.labels[predicted_class.item()]
-        confidence = confidence.item()
+        return intent, confidence.item()
 
-        return intent, confidence
-
-    def predict_batch(self, texts: List[str]) -> List[Tuple[str, float]]:
+    def predict_batch(self, texts: list[str]) -> list[tuple[str, float]]:
         if not texts or any(not t or not t.strip() for t in texts):
             raise ValueError("Input texts cannot be empty")
 

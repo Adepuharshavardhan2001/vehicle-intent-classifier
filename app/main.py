@@ -1,27 +1,43 @@
-from dotenv import load_dotenv
-load_dotenv()
-
-from contextlib import asynccontextmanager
 import logging
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Depends, HTTPException, Query
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.database import get_db, init_db
-from app.schemas import PredictRequest, PredictResponse, LogResponse, HealthCheck
-from app.model import Classifier
 from app.crud import create_log, get_recent_logs
+from app.database import get_db, init_db
+from app.model import Classifier
+from app.schemas import (
+    ErrorResponse,
+    HealthCheck,
+    LogResponse,
+    PredictRequest,
+    PredictResponse,
+)
+
+load_dotenv()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+classifier: Classifier | None = None
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global classifier
     logger.info("Starting up...")
     init_db()
+    try:
+        classifier = Classifier()
+        logger.info("Model loaded successfully")
+    except Exception as e:
+        logger.error(f"Failed to load model: {e}", exc_info=True)
+        classifier = None
     logger.info("Application ready")
     yield
     logger.info("Shutting down...")
@@ -40,13 +56,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-try:
-    classifier = Classifier()
-    logger.info("Model loaded successfully")
-except Exception as e:
-    logger.error(f"Failed to load model: {e}", exc_info=True)
-    classifier = None
 
 
 @app.get("/")
@@ -74,7 +83,10 @@ def health_check(db: Session = Depends(get_db)):
     return health
 
 
-@app.get("/ready")
+@app.get(
+    "/ready",
+    responses={503: {"model": ErrorResponse}},
+)
 def readiness(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
@@ -92,21 +104,34 @@ def liveness():
     return {"status": "alive"}
 
 
-@app.post("/predict", response_model=PredictResponse)
+@app.post(
+    "/predict",
+    response_model=PredictResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
 def predict(request: PredictRequest, db: Session = Depends(get_db)):
     if classifier is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
     try:
         intent, confidence = classifier.predict(request.text)
-        create_log(db, request.text, intent, confidence)
-        logger.info(f"Predicted intent={intent} confidence={confidence:.2f}")
-        return PredictResponse(intent=intent, confidence=confidence)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Prediction failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Prediction service unavailable")
+
+    try:
+        create_log(db, request.text, intent, confidence)
+    except SQLAlchemyError as e:
+        logger.error(f"Failed to persist prediction log: {e}", exc_info=True)
+
+    logger.info(f"Predicted intent={intent} confidence={confidence:.2f}")
+    return PredictResponse(intent=intent, confidence=confidence)
 
 
 @app.get("/logs", response_model=list[LogResponse])
